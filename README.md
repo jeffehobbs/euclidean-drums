@@ -27,8 +27,11 @@ build step, no dependencies. Just static files, hosted on GitHub Pages.
 - **Necklace view** — every rotation of the focused rhythm, one click to use.
   Rotations are the same *necklace* with a different start — that's how
   *Take Five* is just a shifted E(2,5).
-- **Shareable state** — the whole kit (patterns, mutes, tempo, focus) lives in
-  the URL hash. Copy the address bar to share your groove.
+- **Per-track FX** — tempo-synced delay (1/16 to 1/4-dotted, with feedback)
+  and a shared procedural reverb (convolution over a generated impulse
+  response) with a per-drum send. Hit **FX** on any row.
+- **Shareable state** — the whole kit (patterns, mutes, FX, tempo, focus)
+  lives in the URL hash. Copy the address bar to share your groove.
 
 ![Playing](docs/screenshot-playing.png)
 
@@ -68,6 +71,7 @@ python3 -m http.server 8000
 | click a track name | focus it in the visualizer (and audition it) |
 | click a grid cell | preview that track's sound |
 | 🎲 Randomize | new random loops for every track |
+| FX | per-track delay (tempo-synced) + reverb send |
 | Preset | load a curated world-music groove |
 
 ## Credits & reading

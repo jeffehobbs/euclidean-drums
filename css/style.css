@@ -356,6 +356,66 @@ main {
 .neck-row .cell.hit { background: color-mix(in srgb, var(--tc, var(--accent)) 70%, transparent); }
 .neck-num { font: 600 10px var(--mono); width: 2.5ch; text-align: right; }
 
+/* ---- per-track FX strip ---- */
+.fx-btn {
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--muted);
+  font: 700 10px var(--mono);
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+.fx-btn:hover { border-color: rgba(255, 255, 255, 0.25); color: var(--text); }
+.fx-btn.active { border-color: color-mix(in srgb, var(--accent) 60%, transparent); color: var(--accent); }
+.fx-btn.open { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+
+.fx-strip {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 26px;
+  padding: 9px 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.fx-strip[hidden] { display: none; }
+
+.fx-group { display: flex; align-items: center; gap: 9px; }
+.fx-label {
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+  min-width: 42px;
+}
+.fx-toggle {
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font: 600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  cursor: pointer;
+}
+.fx-toggle.on {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  border-color: var(--accent);
+  color: var(--text);
+}
+.fx-select {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 6px;
+  font: 600 11px var(--mono);
+}
+.fx-range { width: 100px; accent-color: var(--tc, var(--accent)); }
+
 /* ---- footer ---- */
 footer {
   padding: 14px 24px 26px;

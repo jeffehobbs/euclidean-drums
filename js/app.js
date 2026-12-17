@@ -13,6 +13,7 @@ const N_MIN = 2, N_MAX = 32;
 const state = {
   tracks: ORDER.map((id) => ({
     id, n: 8, k: 4, rot: 0, pattern: null, muted: true, solo: false, vol: 0.8,
+    fx: { delayOn: false, div: 2, mix: 0.3, verb: 0 },
   })),
   bpm: 100,
   focus: 'kick',
@@ -95,8 +96,10 @@ function applyPreset(name, { silent = false } = {}) {
       track.muted = false;
       track.solo = false;
       track.vol = PRESET_DEFAULTS.vol;
+      track.fx = { ...PRESET_DEFAULTS.fx, ...(spec.fx || {}) };
       recompute(track);
       rebuildRow(track);
+      engine.setFX(track.id, track.fx);
     } else {
       track.muted = true;
       track.solo = false;
@@ -222,14 +225,56 @@ function buildRow(track) {
     if (e.target.classList.contains('cell')) engine.audition(track.id);
   });
 
-  const controls = el('div', 'track-controls');
-  controls.append(mBtn, sBtn, vol, nStep.wrap, kStep.wrap, rStep.wrap);
+  // FX: toggle button + expandable delay/reverb strip
+  const fxBtn = el('button', 'fx-btn', 'FX');
+  fxBtn.title = 'Delay & reverb for this track';
 
-  root.append(head, controls, grid);
+  const dBtn = el('button', 'fx-toggle', 'Delay');
+  dBtn.title = 'Tempo-synced delay on/off';
+  const dTime = el('select', 'fx-select');
+  for (const [lab, v] of [['1/16', 1], ['1/8', 2], ['1/8·', 3], ['1/4', 4], ['1/4·', 6]]) {
+    const o = el('option', '', lab);
+    o.value = String(v);
+    dTime.appendChild(o);
+  }
+  const dMix = el('input', 'fx-range');
+  dMix.type = 'range'; dMix.min = '0'; dMix.max = '0.6'; dMix.step = '0.05';
+  dMix.title = 'Delay level';
+  const vSend = el('input', 'fx-range');
+  vSend.type = 'range'; vSend.min = '0'; vSend.max = '0.8'; vSend.step = '0.05';
+  vSend.title = 'Reverb send';
+
+  const applyFx = () => {
+    engine.setFX(track.id, track.fx);
+    syncRowControls(track);
+    pushHash();
+  };
+  dBtn.addEventListener('click', () => { track.fx.delayOn = !track.fx.delayOn; applyFx(); });
+  dTime.addEventListener('change', () => { track.fx.div = Number(dTime.value); applyFx(); });
+  dMix.addEventListener('input', () => { track.fx.mix = Number(dMix.value); applyFx(); });
+  vSend.addEventListener('input', () => { track.fx.verb = Number(vSend.value); applyFx(); });
+
+  const fxStrip = el('div', 'fx-strip');
+  fxStrip.hidden = true;
+  const dGroup = el('div', 'fx-group');
+  dGroup.append(el('span', 'fx-label', 'Delay'), dBtn, dTime, dMix);
+  const vGroup = el('div', 'fx-group');
+  vGroup.append(el('span', 'fx-label', 'Reverb'), vSend);
+  fxStrip.append(dGroup, vGroup);
+
+  fxBtn.addEventListener('click', () => {
+    fxStrip.hidden = !fxStrip.hidden;
+    fxBtn.classList.toggle('open', !fxStrip.hidden);
+  });
+
+  const controls = el('div', 'track-controls');
+  controls.append(mBtn, sBtn, vol, nStep.wrap, kStep.wrap, rStep.wrap, fxBtn);
+
+  root.append(head, controls, fxStrip, grid);
   tracksEl.appendChild(root);
 
   const refs = {
-    root, grid, mBtn, sBtn, vol,
+    root, grid, mBtn, sBtn, vol, fxBtn, dBtn, dTime, dMix, vSend,
     nVal: nStep.val, kVal: kStep.val, rVal: rStep.val,
     cells: [], lastCell: -1,
   };
@@ -264,6 +309,12 @@ function syncRowControls(track) {
   refs.nVal.textContent = String(track.n);
   refs.kVal.textContent = String(track.k);
   refs.rVal.textContent = String(track.rot);
+  const fx = track.fx || {};
+  refs.dBtn.classList.toggle('on', !!fx.delayOn);
+  refs.dTime.value = String(fx.div ?? 2);
+  refs.dMix.value = String(fx.mix ?? 0.3);
+  refs.vSend.value = String(fx.verb ?? 0);
+  refs.fxBtn.classList.toggle('active', !!fx.delayOn || (fx.verb ?? 0) > 0);
 }
 
 function syncAllSolo() {
@@ -344,9 +395,18 @@ function renderNecklace(track) {
 }
 
 // ---- URL hash state ------------------------------------------------------------
+function fxPart(t) {
+  const fx = t.fx || {};
+  const isDefault =
+    !fx.delayOn && (fx.div ?? 2) === 2 &&
+    Math.abs((fx.mix ?? 0.3) - 0.3) < 0.001 && Math.abs(fx.verb ?? 0) < 0.001;
+  if (isDefault) return '';
+  return `|${fx.delayOn ? 1 : 0}~${fx.div ?? 2}~${(fx.mix ?? 0.3).toFixed(2)}~${(fx.verb ?? 0).toFixed(2)}`;
+}
+
 function pushHash() {
   const d = state.tracks
-    .map((t) => `${t.id}:${t.k}/${t.n}/${t.rot}:${t.muted ? 1 : 0}`)
+    .map((t) => `${t.id}:${t.k}/${t.n}/${t.rot}:${t.muted ? 1 : 0}${fxPart(t)}`)
     .join(',');
   history.replaceState(null, '', `#d=${d}&bpm=${state.bpm}&f=${state.focus}`);
 }
@@ -359,7 +419,8 @@ function readHash() {
   if (!d) return false;
   let ok = false;
   for (const part of d.split(',')) {
-    const m = part.match(/^(\w+):(\d+)\/(\d+)\/(\d+):([01])$/);
+    const [head, fxStr] = part.split('|');
+    const m = head.match(/^(\w+):(\d+)\/(\d+)\/(\d+):([01])$/);
     if (!m) continue;
     const track = trackById(m[1]);
     if (!track) continue;
@@ -367,6 +428,15 @@ function readHash() {
     track.k = Math.max(0, Math.min(track.n, Number(m[2])));
     track.rot = Number(m[4]);
     track.muted = m[5] === '1';
+    if (fxStr) {
+      const [dOn, div, mix, verb] = fxStr.split('~');
+      track.fx = {
+        delayOn: dOn === '1',
+        div: Math.max(1, Number(div) || 2),
+        mix: Number(mix) || 0,
+        verb: Number(verb) || 0,
+      };
+    }
     recompute(track);
     ok = true;
   }
@@ -439,6 +509,7 @@ if (!readHash()) {
   presetSel.value = 'Tresillo';
 }
 for (const t of state.tracks) { rebuildRow(t); syncRowControls(t); }
+for (const t of state.tracks) engine.setFX(t.id, t.fx);
 bpmSlider.value = String(state.bpm);
 bpmNum.textContent = String(state.bpm);
 masterSlider.value = '0.9';

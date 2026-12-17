@@ -142,21 +142,31 @@ const voices = {
   },
 
   cowbell(ctx, dest, t, vel) {
+    // 808-style pair (~perfect fifth), but polished: click-free attack,
+    // gentle detune for body, and a lowpass after the bandpass to shave the
+    // square waves' harsh fizz.
     const bp = ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.frequency.value = 2640; // ~580/850 pair, 808-style
-    bp.Q.value = 1.2;
+    bp.frequency.value = 2640;
+    bp.Q.value = 1.6;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 6800;
     const g = ctx.createGain();
-    g.gain.setValueAtTime(vel * 0.55, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
-    bp.connect(g).connect(dest);
-    [562, 845].forEach((f) => {
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(vel * 0.5, t + 0.004);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.26);
+    bp.connect(lp).connect(g).connect(dest);
+    [[562, -4], [845, 4]].forEach(([f, det]) => {
       const osc = ctx.createOscillator();
       osc.type = 'square';
       osc.frequency.value = f;
-      osc.connect(bp);
+      osc.detune.value = det;
+      const og = ctx.createGain();
+      og.gain.value = 0.5;
+      osc.connect(og).connect(bp);
       osc.start(t);
-      osc.stop(t + 0.32);
+      osc.stop(t + 0.3);
     });
   },
 
@@ -182,7 +192,6 @@ export function createEngine(getTracks) {
   let ctx = null;
   let master = null;
   let comp = null;
-  const trackGains = new Map(); // track id -> GainNode
 
   let bpm = 100;
   let running = false;
@@ -209,17 +218,105 @@ export function createEngine(getTracks) {
     return ctx;
   }
 
-  function gainFor(track) {
-    ensureContext();
-    if (!trackGains.has(track.id)) {
-      const g = ctx.createGain();
-      g.gain.value = track.vol ?? 0.8;
-      g.connect(master);
-      trackGains.set(track.id, g);
-    } else {
-      trackGains.get(track.id).gain.value = track.vol ?? 0.8;
+  // ---- per-track FX: tempo-synced delay + shared reverb bus -----------------
+  const fxNodes = new Map(); // track id -> { gain, delay?, delaySend?, verbSend? }
+  let verbConv = null;
+
+  /** Procedural stereo impulse response: noise with an exponential tail. */
+  function makeReverbIR(seconds = 1.9, decay = 2.8) {
+    const len = Math.floor(ctx.sampleRate * seconds);
+    const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = buf.getChannelData(ch);
+      for (let i = 0; i < len; i++) {
+        d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, decay);
+      }
     }
-    return trackGains.get(track.id);
+    return buf;
+  }
+
+  function ensureVerb() {
+    if (verbConv) return;
+    verbConv = ctx.createConvolver();
+    verbConv.buffer = makeReverbIR();
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 5600; // keep the tail dark
+    const ret = ctx.createGain();
+    ret.gain.value = 0.5;
+    verbConv.connect(lp).connect(ret).connect(master);
+  }
+
+  function delaySeconds(div16ths) {
+    const step = 60 / bpm / 4; // one 16th note
+    return Math.min(3, step * (div16ths || 2));
+  }
+
+  /**
+   * Input node for a track's voice. Fans out to the dry master path plus,
+   * when enabled, a tempo-synced delay and the shared reverb bus. Called on
+   * every scheduled tick, so FX state changes apply live.
+   */
+  function routeFor(track) {
+    ensureContext();
+    let nodes = fxNodes.get(track.id);
+    if (!nodes) {
+      const gain = ctx.createGain();
+      gain.gain.value = track.vol ?? 0.8;
+      gain.connect(master);
+      nodes = { gain };
+      fxNodes.set(track.id, nodes);
+    }
+    nodes.gain.gain.value = track.vol ?? 0.8;
+
+    const fx = track.fx || {};
+
+    if (fx.delayOn) {
+      if (!nodes.delay) {
+        const send = ctx.createGain();
+        send.gain.value = 0;
+        const delay = ctx.createDelay(3);
+        const fb = ctx.createGain();
+        fb.gain.value = 0.32;
+        nodes.gain.connect(send);
+        send.connect(delay);
+        delay.connect(fb).connect(delay);
+        delay.connect(master);
+        nodes.delay = delay;
+        nodes.delaySend = send;
+      }
+      nodes.delaySend.gain.value = fx.mix ?? 0.3;
+      nodes.delay.delayTime.setTargetAtTime(delaySeconds(fx.div), ctx.currentTime, 0.08);
+    } else if (nodes.delaySend) {
+      nodes.delaySend.gain.value = 0;
+    }
+
+    if ((fx.verb ?? 0) > 0) {
+      ensureVerb();
+      if (!nodes.verbSend) {
+        const send = ctx.createGain();
+        send.gain.value = 0;
+        nodes.gain.connect(send);
+        send.connect(verbConv);
+        nodes.verbSend = send;
+      }
+      nodes.verbSend.gain.value = fx.verb;
+    } else if (nodes.verbSend) {
+      nodes.verbSend.gain.value = 0;
+    }
+
+    return nodes.gain;
+  }
+
+  /** Re-time all active delays after a tempo change. */
+  function refreshDelays() {
+    if (!ctx) return;
+    for (const track of getTracks()) {
+      const nodes = fxNodes.get(track.id);
+      if (nodes && nodes.delay && track.fx && track.fx.delayOn) {
+        nodes.delay.delayTime.setTargetAtTime(delaySeconds(track.fx.div), ctx.currentTime, 0.05);
+      }
+    }
   }
 
   function tickDur() {
@@ -236,7 +333,7 @@ export function createEngine(getTracks) {
       if (!track.pattern[pos]) continue;
       const voice = voices[track.id];
       if (!voice) continue;
-      voice(ctx, gainFor(track), time, 0.95);
+      voice(ctx, routeFor(track), time, 0.95);
       events.push({ time, trackId: track.id, step: pos, globalStep });
     }
   }
@@ -278,7 +375,7 @@ export function createEngine(getTracks) {
     if (!voice) return;
     const tracks = getTracks();
     const track = tracks.find((t) => t.id === id) || { id, vol: 0.8 };
-    voice(ctx, gainFor(track), ctx.currentTime + 0.001, 0.95);
+    voice(ctx, routeFor(track), ctx.currentTime + 0.001, 0.95);
   }
 
   /**
@@ -310,8 +407,23 @@ export function createEngine(getTracks) {
     drainEvents,
     get running() { return running; },
     get bpm() { return bpm; },
-    set bpm(v) { bpm = Math.max(30, Math.min(240, v)); },
+    set bpm(v) {
+      bpm = Math.max(30, Math.min(240, v));
+      refreshDelays();
+    },
     get ctx() { return ctx; },
     setMasterVolume(v) { if (master) master.gain.value = v; },
+    /**
+     * Update a track's FX state: { delayOn, div (delay time in 16ths),
+     * mix (delay wet 0..1), verb (reverb send 0..1) }. Applied immediately
+     * if the track's audio chain already exists; otherwise stored for the
+     * next tick/audition.
+     */
+    setFX(id, fx) {
+      const track = getTracks().find((t) => t.id === id);
+      if (!track) return;
+      track.fx = { ...(track.fx || {}), ...fx };
+      if (ctx && fxNodes.has(id)) routeFor(track);
+    },
   };
 }
